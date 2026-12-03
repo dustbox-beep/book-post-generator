@@ -13,6 +13,22 @@ for (const f of ["script.js", "xlsx-writer.js"]) {
 }
 console.log("構文チェック: OK");
 
+// 版番号チェック: script.js の APP_VERSION と index.html の ?v= (3か所) がそろっているか
+const fs = require("fs");
+const appVersion = (fs.readFileSync(path.join(root, "script.js"), "utf8").match(/APP_VERSION\s*=\s*"([^"]+)"/) || [])[1];
+const htmlVersions = [...fs.readFileSync(path.join(root, "index.html"), "utf8").matchAll(/\?v=([^"'&\s>]+)/g)].map((m) => m[1]);
+const versionProblems = [];
+if (!appVersion) versionProblems.push("script.js に APP_VERSION が見つからない");
+else if (!/^\d{8}[a-z]$/.test(appVersion)) versionProblems.push(`APP_VERSION の形式が YYYYMMDD+英小文字 でない: ${appVersion}`);
+if (htmlVersions.length !== 3) versionProblems.push(`index.html の ?v= が3か所でない: ${htmlVersions.length}か所`);
+const mismatched = htmlVersions.filter((v) => v !== appVersion);
+if (mismatched.length) versionProblems.push(`index.html の ?v= が APP_VERSION(${appVersion}) と違う: ${mismatched.join(", ")}`);
+if (versionProblems.length) {
+  console.error("版番号チェック: NG\n  " + versionProblems.join("\n  "));
+  process.exit(1);
+}
+console.log(`版番号チェック: OK (${appVersion})`);
+
 const server = spawn("python3", ["-m", "http.server", String(port)], { cwd: root, stdio: "ignore" });
 
 (async () => {
@@ -32,6 +48,7 @@ const server = spawn("python3", ["-m", "http.server", String(port)], { cwd: root
     await browser.close();
 
     console.log("表示中の版番号:", version);
+    if (version !== appVersion) { console.log(`エラー: 表示中の版番号が APP_VERSION(${appVersion}) と違う`); failed = true; }
     console.log("スクリーンショット:", out);
     // 外部API(openBD等)に届かない環境で出るネットワークエラーは区別して表示する
     const network = errors.filter((e) => /Failed to load resource|net::|fetch/i.test(e));
