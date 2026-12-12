@@ -13,6 +13,14 @@ for (const f of ["script.js", "xlsx-writer.js"]) {
 }
 console.log("構文チェック: OK");
 
+// 公開リポジトリなので、個人情報や非公開ページのURLが混ざっていないかも毎回調べる
+const privacy = require("./privacy-check").run([]);
+if (privacy.length) {
+  console.log("個人情報の点検: 公開してはいけないかもしれない文字列が見つかりました\n  " + privacy.join("\n  "));
+  process.exit(1);
+}
+console.log("個人情報の点検: OK");
+
 const server = spawn("python3", ["-m", "http.server", String(port)], { cwd: root, stdio: "ignore" });
 
 (async () => {
