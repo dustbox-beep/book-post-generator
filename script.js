@@ -2,7 +2,7 @@
   "use strict";
 
   // 更新のたびに変える。index.html の「?v=」と同じ値にする（画面下に表示して、最新版か確かめられるようにする）
-  const APP_VERSION = "20261110e";
+  const APP_VERSION = "20261212b";
 
   const CATALOG_KEY = "book-catalog";
   const SAME_ISBN_COOLDOWN_MS = 4000;
@@ -41,6 +41,7 @@
   let editingIsbn = null;
   let ownedView = "owned"; // 目録で表示中：持っている本 / 手放した本
   let ownerView = ""; // 目録で表示中の持ち主（空なら全員）
+  let reviewOnly = false; // 振り返りの時期が来た本だけを表示中か
 
   // ---------- 共通ユーティリティ ----------
 
@@ -1115,6 +1116,8 @@
       releasedAt: book.releasedAt || "",
       releaseNote: book.releaseNote || "",
       addedAt: book.addedAt || new Date().toISOString(),
+      // 読書記録は書いた本だけに持たせる（無い本の形は今までと同じ）
+      ...(normalizeReading(book.reading) ? { reading: normalizeReading(book.reading) } : {}),
     };
   }
 
@@ -1343,10 +1346,20 @@
       const opt = catalogStatusFilter.querySelector('option[value="' + st + '"]');
       if (opt) opt.textContent = st + "（" + n + "冊）";
     });
+    // 振り返りの時期が来た本
+    const reviewCount = base.filter(needsReview).length;
+    if (!reviewCount) reviewOnly = false;
+    const reviewBtn = $("review-filter");
+    reviewBtn.hidden = !reviewCount;
+    reviewBtn.classList.toggle("is-active", reviewOnly);
+    reviewBtn.textContent = reviewOnly
+      ? "🔔 振り返りの時期の本だけ表示中（" + reviewCount + "冊）・押すと解除"
+      : "🔔 振り返りの時期が来た本が" + reviewCount + "冊あります";
     const filtered = base.filter((b) => {
       if (status && b.status !== status) return false;
+      if (reviewOnly && !needsReview(b)) return false;
       if (!q) return true;
-      return [b.title, b.author, b.publisher, b.genre, b.memo, b.releaseNote, b.isbn]
+      return [b.title, b.author, b.publisher, b.genre, b.memo, b.releaseNote, b.isbn, readingText(b.reading)]
         .join(" ")
         .toLowerCase()
         .includes(q);
@@ -1366,6 +1379,7 @@
     const frag = document.createDocumentFragment();
     filtered.forEach((b) => {
       const li = document.createElement("li");
+      li.appendChild(coverThumb(b.isbn));
 
       const body = document.createElement("div");
       body.className = "c-body";
@@ -1393,6 +1407,12 @@
         tag.textContent = t;
         meta.appendChild(tag);
       });
+      if (b.reading) {
+        const rd = document.createElement("span");
+        rd.className = needsReview(b) ? "c-review" : "c-reading";
+        rd.textContent = needsReview(b) ? "🔔 振り返り" : "📝 記録";
+        meta.appendChild(rd);
+      }
       if (!isOwned(b)) {
         li.classList.add("is-released");
         const rel = document.createElement("span");
@@ -1410,6 +1430,10 @@
   }
 
   catalogSearch.addEventListener("input", renderCatalog);
+  $("review-filter").addEventListener("click", () => {
+    reviewOnly = !reviewOnly;
+    renderCatalog();
+  });
   catalogStatusFilter.addEventListener("change", renderCatalog);
   document.querySelectorAll(".status-chip").forEach((chip) => {
     chip.addEventListener("click", () => {
@@ -1454,7 +1478,8 @@
     $("edit-meta").textContent =
       (b.kind === "magazine" ? "雑誌コード " : "ISBN ") + b.isbn + "　登録日 " + new Date(b.addedAt).toLocaleDateString("ja-JP");
     renderEditDetails(b);
-
+    renderEditCover(isbn);
+    fillReadingForm(b.reading);
 
     editDialog.showModal();
     // iPhone で開いた瞬間にキーボードが出ないよう、入力欄にカーソルを置かない
@@ -1584,6 +1609,9 @@
       b.owned = $("edit-owned").value !== "released";
       b.releasedAt = b.owned ? "" : $("edit-released-at").value || todayStr();
       b.releaseNote = b.owned ? "" : $("edit-release-note").value.trim();
+      const reading = normalizeReading(readReadingForm());
+      if (reading) b.reading = reading;
+      else delete b.reading;
       saveCatalog(list);
       if (wasOwned && !b.owned) toast("「手放した本」に移しました");
       if (!wasOwned && b.owned) toast("「持っている本」に戻しました", "ok");
@@ -1598,6 +1626,7 @@
     const b = findInCatalog(editingIsbn);
     if (!b || !confirm("「" + b.title + "」を目録から削除しますか？")) return;
     saveCatalog(loadCatalog().filter((x) => x.isbn !== editingIsbn));
+    deleteCover(editingIsbn).catch((err) => console.error(err));
     editDialog.close();
     renderCatalog();
     toast("削除しました");
@@ -1638,6 +1667,9 @@
     { header: "手放した日", width: 14, get: (b) => formatDate(b.releasedAt) },
     { header: "手放し方・売却先", width: 22, get: (b) => b.releaseNote || "" },
     { header: "メモ", width: 32, get: (b) => oneLine(b.memo) },
+    { header: "話した日", width: 12, get: (b) => (b.reading && b.reading.talkedAt) || "" },
+    { header: "3行要約", width: 48, get: (b) => (b.reading ? b.reading.summary.map(oneLine).join(" ／ ") : "") },
+    { header: "振り返り予定日", width: 14, get: (b) => (b.reading && b.reading.reviewAt) || "" },
     { header: "登録日", width: 12, get: (b) => new Date(b.addedAt).toLocaleDateString("ja-JP") },
   ];
 
@@ -1807,6 +1839,866 @@
     }
   });
 
+  // ---------- 表紙（IndexedDB に保存。目録の localStorage には入れない） ----------
+  // DB「bookworm」: covers = 表紙（長辺600px）、thumbs = 一覧用の小さい画像。どちらもキーは目録の isbn。
+  // iPhone の Safari で Blob をそのまま保存すると失敗することがあるので、{ type, data: ArrayBuffer } で入れる。
+
+  const COVER_DB = "bookworm";
+  const COVER_MAX = 600;
+  const COVER_QUALITY = 0.8;
+  const THUMB_MAX = 160;
+  const THUMB_QUALITY = 0.7;
+  const COVER_BACKUP_FILENAME = "表紙バックアップ.zip";
+  const thumbUrls = new Map(); // isbn → サムネイルの URL（表紙がある本だけ）
+  let coverDbPromise = null;
+  let editCoverUrl = null;
+
+  function openCoverDb() {
+    if (!coverDbPromise) {
+      coverDbPromise = new Promise((resolve, reject) => {
+        if (!window.indexedDB) {
+          reject(new Error("IndexedDB is not available"));
+          return;
+        }
+        const req = indexedDB.open(COVER_DB, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains("covers")) db.createObjectStore("covers");
+          if (!db.objectStoreNames.contains("thumbs")) db.createObjectStore("thumbs");
+        };
+        req.onsuccess = () => {
+          const db = req.result;
+          // 別のタブなどが DB を作り直そうとしたら、こちらは閉じて道をあける（次に使うとき開き直す）
+          db.onversionchange = () => {
+            db.close();
+            coverDbPromise = null;
+          };
+          resolve(db);
+        };
+        req.onerror = () => reject(req.error);
+      });
+      coverDbPromise.catch(() => (coverDbPromise = null)); // 失敗したら次に使うとき開き直す
+    }
+    return coverDbPromise;
+  }
+
+  function idbRequest(req) {
+    return new Promise((resolve, reject) => {
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  function idbDone(tx) {
+    return new Promise((resolve, reject) => {
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error("transaction aborted"));
+    });
+  }
+
+  async function blobToStored(blob) {
+    return { type: blob.type || "image/jpeg", data: await blob.arrayBuffer() };
+  }
+
+  function storedToBlob(v) {
+    if (!v) return null;
+    if (v instanceof Blob) return v;
+    return new Blob([v.data], { type: v.type || "image/jpeg" });
+  }
+
+  function setThumbUrl(isbn, blob) {
+    const old = thumbUrls.get(isbn);
+    if (old) URL.revokeObjectURL(old);
+    if (blob) thumbUrls.set(isbn, URL.createObjectURL(blob));
+    else thumbUrls.delete(isbn);
+  }
+
+  async function loadThumbs() {
+    try {
+      const db = await openCoverDb();
+      const store = db.transaction("thumbs").objectStore("thumbs");
+      const [keys, values] = await Promise.all([idbRequest(store.getAllKeys()), idbRequest(store.getAll())]);
+      keys.forEach((k, i) => setThumbUrl(k, storedToBlob(values[i])));
+      return keys.length;
+    } catch (err) {
+      console.error(err);
+      return 0;
+    }
+  }
+  const thumbsReady = loadThumbs();
+
+  function hasCover(isbn) {
+    return thumbUrls.has(isbn);
+  }
+
+  async function getCoverBlob(isbn) {
+    const db = await openCoverDb();
+    return storedToBlob(await idbRequest(db.transaction("covers").objectStore("covers").get(isbn)));
+  }
+
+  async function putCover(isbn, full, thumb) {
+    const [f, t] = await Promise.all([blobToStored(full), blobToStored(thumb)]);
+    const db = await openCoverDb();
+    const tx = db.transaction(["covers", "thumbs"], "readwrite");
+    tx.objectStore("covers").put(f, isbn);
+    tx.objectStore("thumbs").put(t, isbn);
+    await idbDone(tx);
+    setThumbUrl(isbn, thumb);
+  }
+
+  async function deleteCover(isbn) {
+    if (!hasCover(isbn)) return;
+    const db = await openCoverDb();
+    const tx = db.transaction(["covers", "thumbs"], "readwrite");
+    tx.objectStore("covers").delete(isbn);
+    tx.objectStore("thumbs").delete(isbn);
+    await idbDone(tx);
+    setThumbUrl(isbn, null);
+  }
+
+  // 画像を長辺 max px の JPEG にする（白地に描くので透明な画像でも黒くならない）
+  async function toJpeg(img, max, quality) {
+    const w = img.naturalWidth;
+    const h = img.naturalHeight;
+    const scale = Math.min(1, max / Math.max(w, h));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(w * scale));
+    canvas.height = Math.max(1, Math.round(h * scale));
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
+    canvas.width = canvas.height = 0; // iPhone でメモリを早く手放す
+    if (!blob) throw new Error("toBlob failed");
+    return blob;
+  }
+
+  // 写真を縮小して表紙として保存する。すでに小さい JPEG（表紙バックアップなど）はそのまま使う
+  async function saveCoverImage(isbn, blob) {
+    const img = await loadImage(blob);
+    try {
+      if (!img.naturalWidth) throw new Error("not an image");
+      const small = Math.max(img.naturalWidth, img.naturalHeight) <= COVER_MAX;
+      const full = small && blob.type === "image/jpeg" ? blob : await toJpeg(img, COVER_MAX, COVER_QUALITY);
+      const thumb = await toJpeg(img, THUMB_MAX, THUMB_QUALITY);
+      await putCover(isbn, full, thumb);
+    } finally {
+      URL.revokeObjectURL(img.src);
+    }
+  }
+
+  // 一覧のサムネイル（表紙がなければ控えめな枠）
+  function coverThumb(isbn) {
+    const box = document.createElement("div");
+    box.className = "cover-box cover-thumb";
+    const url = thumbUrls.get(isbn);
+    if (url) {
+      const img = document.createElement("img");
+      img.src = url;
+      img.alt = "";
+      img.loading = "lazy";
+      box.appendChild(img);
+    } else {
+      box.classList.add("is-empty");
+    }
+    return box;
+  }
+
+  // ---- 編集画面の表紙 ----
+
+  function clearEditCoverUrl() {
+    if (editCoverUrl) URL.revokeObjectURL(editCoverUrl);
+    editCoverUrl = null;
+  }
+
+  async function renderEditCover(isbn) {
+    const box = $("edit-cover-img");
+    box.innerHTML = "";
+    box.classList.add("is-empty");
+    box.textContent = "表紙なし";
+    $("cover-delete-btn").hidden = true;
+    clearEditCoverUrl();
+    if (!hasCover(isbn)) return;
+    try {
+      const blob = await getCoverBlob(isbn);
+      if (!blob || editingIsbn !== isbn) return;
+      clearEditCoverUrl();
+      editCoverUrl = URL.createObjectURL(blob);
+      const img = document.createElement("img");
+      img.src = editCoverUrl;
+      img.alt = "表紙";
+      box.textContent = "";
+      box.classList.remove("is-empty");
+      box.appendChild(img);
+      $("cover-delete-btn").hidden = false;
+    } catch (err) {
+      console.error(err);
+    }
+  }
+
+  async function onCoverPicked(e) {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (!file || !editingIsbn) return;
+    const isbn = editingIsbn;
+    const box = $("edit-cover-img");
+    box.textContent = "保存しています…";
+    try {
+      await saveCoverImage(isbn, file);
+      toast("表紙を保存しました", "ok");
+      renderCatalog();
+    } catch (err) {
+      console.error(err);
+      toast("表紙を保存できませんでした", "warn");
+    }
+    if (editingIsbn === isbn) renderEditCover(isbn);
+  }
+
+  $("cover-camera-input").addEventListener("change", onCoverPicked);
+  $("cover-file-input").addEventListener("change", onCoverPicked);
+  $("cover-delete-btn").addEventListener("click", async () => {
+    const isbn = editingIsbn;
+    if (!isbn || !confirm("この本の表紙を削除しますか？")) return;
+    try {
+      await deleteCover(isbn);
+      toast("表紙を削除しました");
+      renderCatalog();
+    } catch (err) {
+      console.error(err);
+      toast("表紙を削除できませんでした", "warn");
+    }
+    renderEditCover(isbn);
+  });
+  editDialog.addEventListener("close", () => {
+    clearEditCoverUrl();
+    $("edit-cover-img").innerHTML = "";
+    $("reading-paste").hidden = true;
+  });
+
+  // ---- まとめて取り込む ----
+
+  // ファイル名の先頭13桁を ISBN（雑誌は登録した番号）とみなす。例: 9784003123456_著者-書名.jpg
+  function isbnFromFileName(name) {
+    const base = String(name).split("/").pop();
+    const m = base.match(/^(\d{13})(?!\d)/);
+    return m ? m[1] : null;
+  }
+
+  // ZIP の中のファイルを取り出す（無圧縮と、対応端末では通常の圧縮も読める）
+  async function unzipFiles(file) {
+    const buf = new Uint8Array(await file.arrayBuffer());
+    const dv = new DataView(buf.buffer);
+    let eocd = -1;
+    for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
+      if (dv.getUint32(i, true) === 0x06054b50) {
+        eocd = i;
+        break;
+      }
+    }
+    if (eocd < 0) throw new Error("not a zip file");
+    const count = dv.getUint16(eocd + 10, true);
+    let p = dv.getUint32(eocd + 16, true);
+    const dec = new TextDecoder();
+    const out = [];
+    for (let n = 0; n < count && dv.getUint32(p, true) === 0x02014b50; n++) {
+      const method = dv.getUint16(p + 10, true);
+      const size = dv.getUint32(p + 20, true);
+      const nameLen = dv.getUint16(p + 28, true);
+      const extraLen = dv.getUint16(p + 30, true);
+      const commentLen = dv.getUint16(p + 32, true);
+      const offset = dv.getUint32(p + 42, true);
+      const name = dec.decode(buf.subarray(p + 46, p + 46 + nameLen));
+      p += 46 + nameLen + extraLen + commentLen;
+      const base = name.split("/").pop();
+      if (!base || name.startsWith("__MACOSX/") || base.startsWith(".")) continue;
+      const start = offset + 30 + dv.getUint16(offset + 26, true) + dv.getUint16(offset + 28, true);
+      const data = buf.slice(start, start + size);
+      let blob = null;
+      if (method === 0) {
+        blob = new Blob([data], { type: "image/jpeg" });
+      } else if (method === 8 && typeof DecompressionStream !== "undefined") {
+        const raw = await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).blob();
+        blob = new Blob([raw], { type: "image/jpeg" });
+      }
+      out.push({ name: base, blob });
+    }
+    return out;
+  }
+
+  async function importCoverFiles(fileList) {
+    const status = $("cover-status");
+    const resultEl = $("cover-result");
+    resultEl.innerHTML = "";
+    const overwrite = $("cover-overwrite").checked;
+    await thumbsReady;
+    const entries = [];
+    for (const f of fileList) {
+      if (/\.zip$/i.test(f.name) || f.type === "application/zip") {
+        status.textContent = "ZIPを開いています…";
+        try {
+          entries.push(...(await unzipFiles(f)));
+        } catch (err) {
+          console.error(err);
+          entries.push({ name: f.name, blob: null });
+        }
+      } else {
+        entries.push({ name: f.name, blob: f });
+      }
+    }
+    const catalog = new Set(loadCatalog().map((b) => b.isbn));
+    const res = { saved: [], skipped: [], notInCatalog: [], noIsbn: [], failed: [] };
+    for (let i = 0; i < entries.length; i++) {
+      const { name, blob } = entries[i];
+      status.textContent = "表紙を取り込んでいます… " + i + " / " + entries.length + "枚";
+      const isbn = isbnFromFileName(name);
+      if (!isbn) res.noIsbn.push(name);
+      else if (!catalog.has(isbn)) res.notInCatalog.push(name);
+      else if (!overwrite && hasCover(isbn)) res.skipped.push(name);
+      else if (!blob) res.failed.push(name);
+      else {
+        try {
+          await saveCoverImage(isbn, blob);
+          res.saved.push(name);
+        } catch (err) {
+          console.error(err);
+          res.failed.push(name);
+        }
+      }
+      if (i % 10 === 9) renderCatalog();
+      await new Promise((r) => setTimeout(r, 0)); // 画面が固まらないよう少し休む
+    }
+    status.textContent = entries.length + "枚中 " + res.saved.length + "枚を取り込みました";
+    renderCoverResult(resultEl, res);
+    renderCatalog();
+  }
+
+  function renderCoverResult(el, res) {
+    const groups = [
+      ["取り込んだ", res.saved, true],
+      ["表紙がすでにあるので取り込まなかった（上書きするには上のチェックを入れて、もう一度選ぶ）", res.skipped],
+      ["目録にないISBN", res.notInCatalog],
+      ["ファイル名の先頭にISBN（13桁）がない", res.noIsbn],
+      ["画像を読み込めなかった", res.failed],
+    ];
+    groups.forEach(([label, names, closed]) => {
+      if (!names.length) return;
+      const d = document.createElement("details");
+      if (!closed) d.open = names.length <= 20;
+      const s = document.createElement("summary");
+      s.textContent = label + "：" + names.length + "件";
+      const ul = document.createElement("ul");
+      names.forEach((n) => {
+        const li = document.createElement("li");
+        li.textContent = n;
+        ul.appendChild(li);
+      });
+      d.append(s, ul);
+      el.appendChild(d);
+    });
+  }
+
+  $("cover-bulk-input").addEventListener("change", (e) => {
+    const files = [...(e.target.files || [])];
+    e.target.value = "";
+    if (files.length) importCoverFiles(files);
+  });
+  $("cover-restore-input").addEventListener("change", (e) => {
+    const files = [...(e.target.files || [])];
+    e.target.value = "";
+    if (files.length) importCoverFiles(files);
+  });
+
+  // ---- 表紙のバックアップ（ISBN.jpg を集めた ZIP。PC で開けばそのまま一括取り込みにも使える） ----
+
+  async function exportCovers() {
+    const status = $("cover-status");
+    $("cover-result").innerHTML = "";
+    if (!window.XlsxWriter || !XlsxWriter.zip) {
+      status.textContent = "書き出しの部品を読み込めませんでした。ページを再読み込みしてください";
+      return;
+    }
+    let keys;
+    let values;
+    try {
+      const db = await openCoverDb();
+      const store = db.transaction("covers").objectStore("covers");
+      [keys, values] = await Promise.all([idbRequest(store.getAllKeys()), idbRequest(store.getAll())]);
+    } catch (err) {
+      console.error(err);
+      status.textContent = "表紙を読み出せませんでした";
+      return;
+    }
+    if (!keys.length) {
+      status.textContent = "保存する表紙がありません";
+      return;
+    }
+    status.textContent = "表紙バックアップを作っています…";
+    const entries = [];
+    for (let i = 0; i < keys.length; i++) {
+      const blob = storedToBlob(values[i]);
+      entries.push({ name: keys[i] + ".jpg", data: new Uint8Array(await blob.arrayBuffer()) });
+    }
+    const zipBlob = new Blob([XlsxWriter.zip(entries)], { type: "application/zip" });
+    const file = new File([zipBlob], COVER_BACKUP_FILENAME, { type: "application/zip" });
+    const done = () => (status.textContent = keys.length + "冊分の表紙を書き出しました");
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({ files: [file], title: "表紙バックアップ" });
+        done();
+        return;
+      } catch (err) {
+        if (err && err.name === "AbortError") {
+          status.textContent = "書き出しをキャンセルしました";
+          return;
+        }
+        console.error(err);
+      }
+    }
+    download(COVER_BACKUP_FILENAME, zipBlob, "application/zip");
+    done();
+  }
+
+  $("cover-export-btn").addEventListener("click", exportCovers);
+
+  // ---------- 読書記録（Claude との読書アウトプット） ----------
+
+  // 進め方のページのURLは利用者が設定画面で入れる（この端末の localStorage にだけ保存。コードには書かない）
+  const READING_DOC_URL_KEY = "reading-doc-url";
+
+  function getReadingDocUrl() {
+    try {
+      return (localStorage.getItem(READING_DOC_URL_KEY) || "").trim();
+    } catch {
+      return "";
+    }
+  }
+
+  const readingDocInput = $("reading-doc-url");
+  readingDocInput.value = getReadingDocUrl();
+  readingDocInput.addEventListener("change", () => {
+    const v = readingDocInput.value.trim();
+    if (v && !/^https?:\/\//i.test(v)) {
+      $("reading-doc-status").textContent = "https:// で始まるURLを入れてください";
+      return;
+    }
+    try {
+      if (v) localStorage.setItem(READING_DOC_URL_KEY, v);
+      else localStorage.removeItem(READING_DOC_URL_KEY);
+      $("reading-doc-status").textContent = v ? "保存しました" : "消しました（文面にリンクを入れません）";
+    } catch {
+      $("reading-doc-status").textContent = "保存できませんでした";
+    }
+  });
+  const REVIEW_AFTER_DAYS = 7;
+  const VIEW_KEYS = [
+    ["compare", "比較"],
+    ["abstract", "抽象"],
+    ["discover", "発見"],
+    ["trend", "流行"],
+    ["lasting", "不易"],
+  ];
+
+  function addDays(dateStr, n) {
+    const m = String(dateStr || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return "";
+    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + n);
+    const p = (x) => String(x).padStart(2, "0");
+    return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
+  }
+
+  // 保存する形にそろえる。中身が空なら null（その本には reading を持たせない）
+  function normalizeReading(r) {
+    if (!r || typeof r !== "object") return null;
+    const str = (v) => (typeof v === "string" ? v.trim() : "");
+    const list = (v) => (Array.isArray(v) ? v.map(str).filter(Boolean) : []);
+    const date = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(str(v)) ? str(v) : "");
+    const views = {};
+    VIEW_KEYS.forEach(([k]) => {
+      const v = str(r.views && r.views[k]);
+      if (v) views[k] = v;
+    });
+    const actions = (Array.isArray(r.actions) ? r.actions : [])
+      .map((a) => (typeof a === "string" ? { text: str(a), done: false } : { text: str(a && a.text), done: !!(a && a.done) }))
+      .filter((a) => a.text);
+    const out = {
+      talkedAt: date(r.talkedAt),
+      summary: list(r.summary).slice(0, 3),
+      quotes: list(r.quotes),
+      trunk: str(r.trunk),
+      views,
+      ideas: list(r.ideas),
+      actions,
+      reviewAt: date(r.reviewAt),
+      reviewMemo: str(r.reviewMemo),
+      notes: str(r.notes),
+    };
+    const hasContent =
+      out.talkedAt || out.reviewAt || out.trunk || out.reviewMemo || out.notes ||
+      out.summary.length || out.quotes.length || out.ideas.length || out.actions.length || Object.keys(views).length;
+    return hasContent ? out : null;
+  }
+
+  // 振り返り予定日を過ぎていて、振り返りメモがまだない本
+  function needsReview(b) {
+    const r = b.reading;
+    return !!(r && r.reviewAt && r.reviewAt <= todayStr() && !r.reviewMemo);
+  }
+
+  function readingText(r) {
+    if (!r) return "";
+    return [
+      ...(r.summary || []), ...(r.quotes || []), r.trunk, ...Object.values(r.views || {}),
+      ...(r.ideas || []), ...(r.actions || []).map((a) => a.text), r.reviewMemo, r.notes,
+    ].filter(Boolean).join(" ");
+  }
+
+  // ---- 画面の欄との受け渡し ----
+
+  const lines = (text) => String(text || "").split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+
+  function addActionRow(action) {
+    const li = document.createElement("li");
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = !!(action && action.done);
+    cb.setAttribute("aria-label", "済み");
+    const input = document.createElement("input");
+    input.type = "text";
+    input.value = (action && action.text) || "";
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "rd-action-del";
+    del.textContent = "×";
+    del.setAttribute("aria-label", "この行を消す");
+    del.addEventListener("click", () => li.remove());
+    li.append(cb, input, del);
+    $("rd-actions").appendChild(li);
+    return input;
+  }
+
+  function fillReadingForm(r) {
+    r = normalizeReading(r) || {};
+    $("rd-talked").value = r.talkedAt || "";
+    $("rd-review").value = r.reviewAt || "";
+    [0, 1, 2].forEach((i) => ($("rd-sum-" + i).value = (r.summary && r.summary[i]) || ""));
+    $("rd-quotes").value = (r.quotes || []).join("\n");
+    $("rd-trunk").value = r.trunk || "";
+    VIEW_KEYS.forEach(([k]) => ($("rd-view-" + k).value = (r.views && r.views[k]) || ""));
+    $("rd-ideas").value = (r.ideas || []).join("\n");
+    $("rd-actions").innerHTML = "";
+    (r.actions || []).forEach(addActionRow);
+    $("rd-review-memo").value = r.reviewMemo || "";
+    $("rd-notes").value = r.notes || "";
+    $("reading-paste-text").value = "";
+    $("reading-paste").hidden = true;
+    $("reading-status").textContent = "";
+    lastAutoReview = r.talkedAt ? addDays(r.talkedAt, REVIEW_AFTER_DAYS) : "";
+    const has = !!r.talkedAt || Object.keys(r).length > 0;
+    $("reading-box").open = has;
+    $("reading-badge").textContent = has ? (r.talkedAt ? r.talkedAt.replace(/-/g, "/") + " に話した" : "記録あり") : "";
+  }
+
+  function readReadingForm() {
+    const views = {};
+    VIEW_KEYS.forEach(([k]) => (views[k] = $("rd-view-" + k).value));
+    return {
+      talkedAt: $("rd-talked").value,
+      reviewAt: $("rd-review").value,
+      summary: [0, 1, 2].map((i) => $("rd-sum-" + i).value),
+      quotes: lines($("rd-quotes").value),
+      trunk: $("rd-trunk").value,
+      views,
+      ideas: lines($("rd-ideas").value),
+      actions: [...$("rd-actions").querySelectorAll("li")].map((li) => ({
+        text: li.querySelector("input[type=text]").value,
+        done: li.querySelector("input[type=checkbox]").checked,
+      })),
+      reviewMemo: $("rd-review-memo").value,
+      notes: $("rd-notes").value,
+    };
+  }
+
+  // 話した日を入れたら、振り返り予定日を1週間後にする（自分で変えた日付は上書きしない）
+  let lastAutoReview = "";
+  $("rd-talked").addEventListener("change", () => {
+    const cur = $("rd-review").value;
+    if (!cur || cur === lastAutoReview) {
+      lastAutoReview = addDays($("rd-talked").value, REVIEW_AFTER_DAYS);
+      $("rd-review").value = lastAutoReview;
+    }
+  });
+
+  $("rd-action-add").addEventListener("click", () => addActionRow(null).focus());
+
+  // ---- Claude に渡す文面 ----
+
+  function claudeRequestText() {
+    const title = $("edit-title").value.trim() || "（書名不明）";
+    const author = $("edit-author").value.trim();
+    const publisher = $("edit-publisher").value.trim();
+    const url = getReadingDocUrl();
+    return [
+      ...(url ? ["進め方: " + url] : []),
+      "この進め方で、次は『" + title + "』" + (author ? "（" + author + "）" : "") + "という本。",
+      "",
+      "書名：" + title,
+      "著者：" + (author || "不明"),
+      "出版社：" + (publisher || "不明"),
+    ].join("\n");
+  }
+
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {}
+    // 古い方法（ダイアログの外は操作できないので、ダイアログの中に置いてコピーする）
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.cssText = "position:fixed;top:0;left:0;opacity:0;font-size:16px";
+    editDialog.appendChild(ta);
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    let ok = false;
+    try {
+      ok = document.execCommand("copy");
+    } catch {}
+    ta.remove();
+    return ok;
+  }
+
+  $("reading-copy-btn").addEventListener("click", async () => {
+    const text = claudeRequestText();
+    const ok = await copyText(text);
+    $("reading-status").textContent = ok
+      ? "コピーしました。Claudeの新しい会話に貼り付けてください。"
+      : "コピーできませんでした。下の文面を長押しして選んでください。";
+    if (!ok) {
+      $("reading-paste").hidden = false;
+      $("reading-paste-text").value = text;
+    }
+  });
+
+  // ---- まとめカードの貼り付け ----
+
+  const SECTION_RULES = [
+    ["summary", /^(3|３|三)行要約/],
+    ["quotes", /^心に残った言葉/],
+    ["trunk", /^この本で見えた(自分の)?幹/],
+    ["views", /^(5|５|五)つの視点/],
+    ["ideas", /^使いたい考え/],
+    ["actions", /^次にやること/],
+    ["reviewMemo", /^(1週間後の|１週間後の)?振り返り(メモ)?/],
+  ];
+  const LIST_MARK = /^(?:[-*+・•●◦▪︎]\s*|\d+\s*[.)．、。]\s*|[（(]\d+[)）]\s*|[①-⑨]\s*)/;
+  const CHECK_MARK = /^(?:\[( |x|X)\]|[☐□]|[☑✅✔]️?)\s*/;
+
+  function stripDecor(line) {
+    return line.replace(/\*\*|__/g, "").replace(/^#{1,6}\s*/, "").replace(/^[■□◆◇▼▶★☆]\s*/, "").replace(/^【(.+)】$/, "$1").trim();
+  }
+
+  // 見出しの行なら [項目名, 同じ行に続く内容] を返す
+  function matchSection(rawLine) {
+    const isMdHeading = /^#{1,6}\s/.test(rawLine);
+    const line = stripDecor(rawLine);
+    for (const [key, re] of SECTION_RULES) {
+      const m = line.match(re);
+      if (!m) continue;
+      let rest = line.slice(m[0].length).replace(/^\s*[（(][^）)]*[）)]/, "").trim();
+      const hasColon = /^[:：]/.test(rest);
+      rest = rest.replace(/^[:：]\s*/, "");
+      if (!rest || hasColon) return [key, rest];
+      if (isMdHeading) return [key, rest];
+    }
+    // 「# まとめカード：『書名』」は前置きとして扱う。知らない見出しは「その他のメモ」へ
+    if (isMdHeading) return [/まとめカード/.test(line) ? "intro" : "other", ""];
+    return null;
+  }
+
+  function toDate(y, m, d) {
+    return y + "-" + String(m).padStart(2, "0") + "-" + String(d).padStart(2, "0");
+  }
+
+  function parseSummaryCard(text) {
+    const out = { notes: [] };
+    const all = String(text || "").replace(/\r/g, "");
+    const DATE = "(\\d{4})\\s*[-/年.]\\s*(\\d{1,2})\\s*[-/月.]\\s*(\\d{1,2})";
+    let m = all.match(new RegExp("話した日[^0-9\\n]{0,5}" + DATE)) || all.match(new RegExp(DATE + "日?\\s*に話した"));
+    if (m) out.talkedAt = toDate(m[1], m[2], m[3]);
+    m = all.match(new RegExp("振り返り(?:予定日?|日)[^0-9\\n]{0,5}" + DATE));
+    if (m) out.reviewAt = toDate(m[1], m[2], m[3]);
+    m = all.match(/まとめカード\s*[：:]?\s*『(.+?)』/);
+    if (m) out.cardTitle = m[1];
+
+    // 見出しごとに行を分ける
+    const sections = [{ key: "intro", heading: "", lines: [] }];
+    all.split("\n").forEach((raw) => {
+      const line = raw.trim();
+      if (!line || /^(-{3,}|\*{3,}|_{3,})$/.test(line)) return;
+      const sec = matchSection(line);
+      if (sec) {
+        sections.push({ key: sec[0], heading: stripDecor(line), lines: sec[1] ? [sec[1]] : [] });
+      } else {
+        sections[sections.length - 1].lines.push(line);
+      }
+    });
+
+    const items = (ls) => {
+      const marked = ls.some((l) => LIST_MARK.test(l) || CHECK_MARK.test(l.replace(LIST_MARK, "")));
+      const got = [];
+      const rest = [];
+      ls.forEach((l) => {
+        const isMarked = LIST_MARK.test(l) || CHECK_MARK.test(l.replace(LIST_MARK, ""));
+        if (marked && !isMarked) rest.push(l);
+        else got.push(stripDecor(l.replace(LIST_MARK, "")));
+      });
+      return { got, rest };
+    };
+    const note = (heading, ls) => ls.length && out.notes.push((heading ? "【" + heading + "】\n" : "") + ls.join("\n"));
+    const isDateLine = (l) => /^(話した日|振り返り予定日?|振り返り日)\s*[:：]/.test(stripDecor(l.replace(LIST_MARK, "")));
+
+    sections.forEach((sec) => {
+      const ls = sec.lines.filter((l) => !isDateLine(l));
+      if (sec.key === "intro" || sec.key === "other") {
+        const rest = [];
+        ls.forEach((l) => {
+          if (/^#|^まとめカード/.test(l) && /まとめカード/.test(l)) return; // 書名の見出し
+          const t = l.match(/この本で見えた(?:自分の)?幹は\s*[「『](.+?)[」』]/) || l.match(/この本で見えた(?:自分の)?幹は\s*(.+?)(?:。|$)/);
+          if (t && !out.trunk) {
+            out.trunk = t[1].trim();
+            const left = l.replace(t[0], "").replace(/^(こと)?[。、\s]*/, "").trim();
+            if (left) rest.push(left);
+            return;
+          }
+          rest.push(l);
+        });
+        note(sec.key === "other" ? sec.heading : "", rest);
+      } else if (sec.key === "summary") {
+        const { got, rest } = items(ls);
+        out.summary = got.slice(0, 3);
+        note(sec.heading, got.slice(3).concat(rest));
+      } else if (sec.key === "quotes" || sec.key === "ideas") {
+        const { got, rest } = items(ls);
+        out[sec.key] = got;
+        note(sec.heading, rest);
+      } else if (sec.key === "actions") {
+        const { rest } = items(ls);
+        out.actions = [];
+        ls.filter((l) => !rest.includes(l)).forEach((l) => {
+          let t = l.replace(LIST_MARK, "");
+          const c = t.match(CHECK_MARK);
+          const done = !!c && (/[xX☑✅✔]/.test(c[0]));
+          t = stripDecor(t.replace(CHECK_MARK, ""));
+          if (t) out.actions.push({ text: t, done });
+        });
+        note(sec.heading, rest);
+      } else if (sec.key === "trunk") {
+        out.trunk = ls.map((l) => stripDecor(l.replace(LIST_MARK, ""))).join("\n");
+      } else if (sec.key === "reviewMemo") {
+        out.reviewMemo = ls.join("\n");
+      } else if (sec.key === "views") {
+        out.views = {};
+        const rest = [];
+        let pending = null;
+        const nameToKey = (n) => (VIEW_KEYS.find(([, label]) => label === n) || [])[0];
+        ls.forEach((l) => {
+          if (/^\|/.test(l)) {
+            const cells = l.replace(/^\||\|$/g, "").split("|").map((c) => stripDecor(c));
+            if (cells.every((c) => /^:?-+:?$/.test(c) || !c)) return; // 区切り行
+            const k = nameToKey(cells[0]);
+            if (k) out.views[k] = cells.slice(1).filter(Boolean).join(" ");
+            else if (cells[0] !== "視点") rest.push(l);
+            return;
+          }
+          const t = stripDecor(l.replace(LIST_MARK, ""));
+          if (pending) {
+            out.views[pending] = t;
+            pending = null;
+            return;
+          }
+          const vm = t.match(/^[【「]?(比較|抽象|発見|流行|不易)[】」]?(?:\s*[:：｜|\t]\s*|\s+)(.+)$/);
+          if (vm) out.views[nameToKey(vm[1])] = vm[2].trim();
+          else if (nameToKey(t)) pending = nameToKey(t);
+          else if (t === "視点\tこの本では" || /^視点\s+この本では$/.test(t)) return;
+          else rest.push(l);
+        });
+        note(sec.heading, rest);
+      }
+    });
+    out.notes = out.notes.join("\n\n");
+    return out;
+  }
+
+  function applySummaryCard(text) {
+    const status = $("reading-status");
+    const card = parseSummaryCard(text);
+    const keys = ["summary", "quotes", "trunk", "views", "ideas", "actions", "reviewMemo"].filter((k) => card[k] !== undefined);
+    if (!keys.length && !card.talkedAt) {
+      if (!card.notes) {
+        status.textContent = "貼り付ける内容がありません。";
+        return false;
+      }
+    }
+    const bookTitle = $("edit-title").value.trim();
+    const norm = (s) => String(s || "").replace(/[\s　『』「」]/g, "");
+    if (card.cardTitle && bookTitle && !norm(bookTitle).includes(norm(card.cardTitle)) && !norm(card.cardTitle).includes(norm(bookTitle))) {
+      if (!confirm("カードの書名『" + card.cardTitle + "』と、この本『" + bookTitle + "』が違うようです。このまま入れますか？")) return false;
+    }
+    const current = normalizeReading(readReadingForm());
+    if (current && keys.length && !confirm("入力済みの読書記録があります。貼り付けた内容で置き換えますか？（見つからなかった欄はそのまま残ります）")) return false;
+
+    if (card.talkedAt) {
+      $("rd-talked").value = card.talkedAt;
+      if (!card.reviewAt && (!$("rd-review").value || $("rd-review").value === lastAutoReview)) {
+        lastAutoReview = addDays(card.talkedAt, REVIEW_AFTER_DAYS);
+        $("rd-review").value = lastAutoReview;
+      }
+    }
+    if (card.reviewAt) $("rd-review").value = card.reviewAt;
+    if (card.summary) [0, 1, 2].forEach((i) => ($("rd-sum-" + i).value = card.summary[i] || ""));
+    if (card.quotes) $("rd-quotes").value = card.quotes.join("\n");
+    if (card.trunk !== undefined) $("rd-trunk").value = card.trunk;
+    if (card.views) VIEW_KEYS.forEach(([k]) => ($("rd-view-" + k).value = card.views[k] || ""));
+    if (card.ideas) $("rd-ideas").value = card.ideas.join("\n");
+    if (card.actions) {
+      $("rd-actions").innerHTML = "";
+      card.actions.forEach(addActionRow);
+    }
+    if (card.reviewMemo !== undefined) $("rd-review-memo").value = card.reviewMemo;
+    if (card.notes) {
+      const cur = $("rd-notes").value.trim();
+      if (!cur.includes(card.notes)) $("rd-notes").value = cur ? cur + "\n\n" + card.notes : card.notes;
+    }
+    const names = { summary: "3行要約", quotes: "心に残った言葉", trunk: "自分の幹", views: "5つの視点", ideas: "使いたい考え", actions: "次にやること", reviewMemo: "振り返りメモ" };
+    const found = keys.map((k) => names[k]);
+    if (card.talkedAt) found.unshift("話した日");
+    status.textContent = found.length
+      ? "振り分けました：" + found.join("・") + (card.notes ? "。分けられなかった部分は「その他のメモ」に入れました" : "") + "。確かめて「保存」を押してください。"
+      : "見出しを見つけられなかったので「その他のメモ」に入れました。確かめて「保存」を押してください。";
+    return true;
+  }
+
+  $("reading-paste-toggle").addEventListener("click", () => {
+    const box = $("reading-paste");
+    box.hidden = !box.hidden;
+    if (!box.hidden) {
+      $("reading-paste-text").value = "";
+      $("reading-paste-text").focus();
+    }
+  });
+
+  $("reading-paste-apply").addEventListener("click", () => {
+    if (applySummaryCard($("reading-paste-text").value)) {
+      $("reading-paste").hidden = true;
+      $("reading-paste-text").value = "";
+    }
+  });
+
   // ---------- 著者名の点検 ----------
 
   function renderAuthorCheck() {
@@ -1907,7 +2799,8 @@
     }
   })();
 
-  // 廃止した項目（判型・シリーズ・置き場所・表紙）を目録から取り除く
+  // 廃止した項目（判型・シリーズ・置き場所・以前の版の表紙URL）を目録から取り除く。
+  // いまの表紙は目録（localStorage）ではなく IndexedDB に入れているので、ここで消しても影響しない
   (function dropRemovedFields() {
     const list = loadCatalog();
     const removed = ["form", "series", "location", "cover"];
@@ -1942,4 +2835,6 @@
   renderCatalog();
   renderBackupReminder();
   requestPersistentStorage();
+  // 表紙のサムネイルは読み込めたら一覧を描き直す（起動を待たせない）
+  thumbsReady.then((n) => n && renderCatalog());
 })();

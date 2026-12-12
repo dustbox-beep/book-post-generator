@@ -838,3 +838,261 @@ main {
     max-width: 560px;
   }
 }
+
+/* ---------- 表紙 ---------- */
+.cover-box {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 4px;
+  background: #f1ede3;
+  color: var(--color-secondary);
+  font-size: 0.7rem;
+}
+
+.cover-box img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.cover-thumb {
+  width: 44px;
+  height: 62px;
+}
+
+.cover-thumb.is-empty {
+  border: 1px dashed var(--color-border);
+  background: transparent;
+}
+
+.cover-large {
+  width: 110px;
+  height: 156px;
+}
+
+.cover-large.is-empty {
+  border: 1px dashed var(--color-border);
+}
+
+.cover-large img {
+  object-fit: contain;
+  background: #fff;
+}
+
+.edit-cover {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  margin-bottom: 12px;
+}
+
+.edit-cover-btns {
+  flex: 1;
+  min-width: 0;
+}
+
+.edit-dialog .edit-cover-btns label.btn {
+  display: block;
+  margin-bottom: 8px;
+  font-size: 0.9rem;
+  color: var(--color-text);
+}
+
+.cover-overwrite {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  font-size: 0.85rem;
+}
+
+.cover-result {
+  font-size: 0.8rem;
+}
+
+.cover-result details {
+  margin-bottom: 6px;
+}
+
+.cover-result ul {
+  margin: 4px 0;
+  padding-left: 1.2em;
+  max-height: 12em;
+  overflow-y: auto;
+  word-break: break-all;
+}
+
+#cover-section code {
+  word-break: break-all;
+}
+
+/* ---------- 読書記録 ---------- */
+.c-reading,
+.c-review {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: #e6eef6;
+  color: #2c5a85;
+}
+
+.c-review {
+  background: #fde2c4;
+  color: var(--color-primary-dark);
+  font-weight: 600;
+}
+
+.review-filter {
+  display: block;
+  width: 100%;
+  margin: -4px 0 12px;
+  padding: 8px 10px;
+  border: 2px solid transparent;
+  border-radius: 10px;
+  background: #fde2c4;
+  color: var(--color-primary-dark);
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.review-filter.is-active {
+  border-color: currentColor;
+}
+
+.reading-box {
+  margin: 0 0 12px;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--color-bg);
+}
+
+.reading-box > summary {
+  cursor: pointer;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+
+.reading-box[open] > summary {
+  margin-bottom: 10px;
+}
+
+.reading-badge {
+  font-weight: 400;
+  font-size: 0.75rem;
+  color: var(--color-secondary);
+}
+
+.reading-paste textarea {
+  width: 100%;
+  box-sizing: border-box;
+  margin-bottom: 8px;
+}
+
+.reading-status {
+  margin: 0 0 8px;
+  font-size: 0.8rem;
+  color: #2e6b34;
+}
+
+.reading-status:empty {
+  display: none;
+}
+
+.rd-group {
+  margin: 0 0 10px;
+  padding: 8px 10px 2px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: #fff;
+}
+
+.rd-group legend {
+  padding: 0 4px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--color-secondary);
+}
+
+.rd-group > input,
+.rd-group > textarea {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin-bottom: 8px;
+}
+
+.edit-dialog .rd-views label {
+  display: grid;
+  grid-template-columns: 2.6em 1fr;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.rd-views input {
+  min-width: 0;
+}
+
+.rd-actions {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.rd-actions li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.rd-actions input[type="checkbox"] {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+}
+
+.rd-actions input[type="text"] {
+  flex: 1;
+  min-width: 0;
+}
+
+.rd-actions li:has(input[type="checkbox"]:checked) input[type="text"] {
+  text-decoration: line-through;
+  color: var(--color-secondary);
+}
+
+.rd-action-del {
+  flex: none;
+  border: none;
+  background: none;
+  font-size: 1.1rem;
+  color: var(--color-secondary);
+  cursor: pointer;
+  padding: 4px 6px;
+}
+
+.reading-box label textarea,
+.reading-box .field-row input {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.review-filter[hidden] {
+  display: none;
+}
+
+.setting-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  font-size: 1rem;
+  font-family: inherit;
+}

@@ -7,7 +7,7 @@
 <title>Bookworm</title>
 <meta name="apple-mobile-web-app-title" content="Bookworm">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
-<link rel="stylesheet" href="style.css?v=20261110e">
+<link rel="stylesheet" href="style.css?v=20261212b">
 </head>
 <body>
 <div class="app">
@@ -97,6 +97,7 @@
           <option value="読了">読了</option>
         </select>
       </div>
+      <button type="button" id="review-filter" class="review-filter" hidden></button>
       <ul id="catalog-list" class="catalog-list"></ul>
       <p id="catalog-empty" class="status-text">まだ登録がありません。上のボタンからスキャンを始めてください。</p>
     </section>
@@ -126,10 +127,35 @@
       </details>
     </section>
 
+    <section class="card" id="cover-section">
+      <details>
+        <summary class="settings-summary">🖼️ 表紙の取り込み・バックアップ</summary>
+        <p class="note">撮影した表紙の写真をまとめて本に結び付けます。ファイル名の先頭を<strong>ISBN（13桁・ハイフンなし）</strong>にしてください。<br>例：<code>9784003123456.jpg</code>、<code>9784003123456_著者-書名.jpg</code>（雑誌は登録した13桁の番号）</p>
+        <label class="cover-overwrite"><input type="checkbox" id="cover-overwrite"> 表紙がすでにある本も上書きする</label>
+        <div class="btn-grid">
+          <label class="btn btn-secondary file-btn">🖼️ 表紙の写真をまとめて取り込む
+            <input type="file" id="cover-bulk-input" accept="image/*,.zip,application/zip" multiple hidden>
+          </label>
+          <button type="button" id="cover-export-btn" class="btn btn-secondary">🗂️ 表紙のバックアップを保存<br><small>（表紙バックアップ.zip）</small></button>
+          <label class="btn btn-secondary file-btn">📂 表紙のバックアップから復元
+            <input type="file" id="cover-restore-input" accept=".zip,application/zip" hidden>
+          </label>
+        </div>
+        <p id="cover-status" class="status-text"></p>
+        <div id="cover-result" class="cover-result"></div>
+        <p class="note">表紙はこの端末の中（蔵書バックアップ.jsonとは別の場所）に保存されます。表紙を戻せるのは「表紙バックアップ.zip」だけなので、ときどき保存してください。</p>
+      </details>
+    </section>
+
     <section class="card" id="settings-section">
       <details>
         <summary class="settings-summary">⚙️ 情報の取得元</summary>
         <p class="note">本の情報は <strong>openBD</strong>（版元ドットコムのデータ）、<strong>国立国会図書館</strong>、<strong>Google Books</strong> から自動で集めています（設定不要）。</p>
+        <hr class="divider">
+        <h3 class="sub-h">読書記録：進め方のページ</h3>
+        <p class="note">「Claudeに渡す文面をコピー」に入れるリンク（進め方を書いたページのURL）。空のときはリンクなしの文面になります。この端末の中にだけ保存されます。</p>
+        <input type="url" id="reading-doc-url" class="setting-input" inputmode="url" placeholder="https://…" autocomplete="off">
+        <p id="reading-doc-status" class="status-text"></p>
         <hr class="divider">
         <h3 class="sub-h">著者名の点検</h3>
         <p class="note">図書館式（例：筒井,康隆,1934-）などの表記は、アプリを開くたびに自動でそろえています。</p>
@@ -150,6 +176,18 @@
 <dialog id="edit-dialog" class="edit-dialog">
   <form id="edit-form" method="dialog">
     <h2 tabindex="-1" autofocus class="dialog-title">本の情報を編集</h2>
+    <div class="edit-cover">
+      <div id="edit-cover-img" class="cover-box cover-large"></div>
+      <div class="edit-cover-btns">
+        <label class="btn btn-secondary btn-small file-btn">📷 表紙を撮影
+          <input type="file" id="cover-camera-input" accept="image/*" capture="environment" hidden>
+        </label>
+        <label class="btn btn-secondary btn-small file-btn">🖼️ 写真を選ぶ
+          <input type="file" id="cover-file-input" accept="image/*" hidden>
+        </label>
+        <button type="button" id="cover-delete-btn" class="btn btn-danger btn-small" hidden>表紙を削除</button>
+      </div>
+    </div>
     <label>タイトル<input type="text" id="edit-title" required></label>
     <label>著者<input type="text" id="edit-author"></label>
     <label>出版社<input type="text" id="edit-publisher"></label>
@@ -180,6 +218,46 @@
       <label>手放し方・売却先など<input type="text" id="edit-release-note" placeholder="例: ブックオフで売却 120円"></label>
     </div>
     <label>メモ<textarea id="edit-memo" rows="3"></textarea></label>
+    <details id="reading-box" class="reading-box">
+      <summary>📝 読書記録 <span id="reading-badge" class="reading-badge"></span></summary>
+      <div class="reading-tools">
+        <button type="button" id="reading-copy-btn" class="btn btn-secondary btn-small">📋 Claudeに渡す文面をコピー</button>
+        <button type="button" id="reading-paste-toggle" class="btn btn-secondary btn-small">📥 まとめカードを貼り付け</button>
+      </div>
+      <div id="reading-paste" class="reading-paste" hidden>
+        <textarea id="reading-paste-text" rows="6" placeholder="Claudeが作ったまとめカードをここに貼り付けてください"></textarea>
+        <button type="button" id="reading-paste-apply" class="btn btn-primary btn-small">各欄に振り分ける</button>
+      </div>
+      <p id="reading-status" class="reading-status"></p>
+      <div class="field-row">
+        <label>話した日<input type="date" id="rd-talked"></label>
+        <label>振り返り予定日<input type="date" id="rd-review"></label>
+      </div>
+      <fieldset class="rd-group">
+        <legend>3行要約</legend>
+        <textarea id="rd-sum-0" rows="2" aria-label="要約1"></textarea>
+        <textarea id="rd-sum-1" rows="2" aria-label="要約2"></textarea>
+        <textarea id="rd-sum-2" rows="2" aria-label="要約3"></textarea>
+      </fieldset>
+      <label>心に残った言葉（1行に1つ）<textarea id="rd-quotes" rows="3"></textarea></label>
+      <label>この本で見えた自分の幹<textarea id="rd-trunk" rows="2"></textarea></label>
+      <fieldset class="rd-group rd-views">
+        <legend>5つの視点</legend>
+        <label>比較<input type="text" id="rd-view-compare"></label>
+        <label>抽象<input type="text" id="rd-view-abstract"></label>
+        <label>発見<input type="text" id="rd-view-discover"></label>
+        <label>流行<input type="text" id="rd-view-trend"></label>
+        <label>不易<input type="text" id="rd-view-lasting"></label>
+      </fieldset>
+      <label>使いたい考え（1行に1つ）<textarea id="rd-ideas" rows="3"></textarea></label>
+      <fieldset class="rd-group">
+        <legend>次にやること</legend>
+        <ul id="rd-actions" class="rd-actions"></ul>
+        <button type="button" id="rd-action-add" class="btn btn-secondary btn-small">＋ 次にやることを追加</button>
+      </fieldset>
+      <label>振り返りメモ<textarea id="rd-review-memo" rows="3" placeholder="振り返ったら書く（書くと「振り返り」の印が消えます）"></textarea></label>
+      <label>その他のメモ<textarea id="rd-notes" rows="3" placeholder="貼り付けで振り分けられなかった部分もここに入ります"></textarea></label>
+    </details>
     <div id="edit-details" class="edit-details"></div>
     <button type="button" id="edit-refresh-btn" class="btn btn-secondary btn-small">🔄 情報を再取得</button>
     <p class="edit-meta" id="edit-meta"></p>
@@ -194,7 +272,7 @@
 <div id="toast" class="toast" hidden></div>
 
 <script src="vendor/zxing-library-0.21.3.min.js"></script>
-<script src="xlsx-writer.js?v=20261110e"></script>
-<script src="script.js?v=20261110e"></script>
+<script src="xlsx-writer.js?v=20261212b"></script>
+<script src="script.js?v=20261212b"></script>
 </body>
 </html>

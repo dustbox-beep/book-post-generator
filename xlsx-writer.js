@@ -218,5 +218,5 @@
     ]);
   }
 
-  window.XlsxWriter = { build };
+  window.XlsxWriter = { build, zip };
 })();
