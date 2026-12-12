@@ -7,7 +7,7 @@
 <title>Bookworm</title>
 <meta name="apple-mobile-web-app-title" content="Bookworm">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
-<link rel="stylesheet" href="style.css?v=20261212a">
+<link rel="stylesheet" href="style.css?v=20261212b">
 </head>
 <body>
 <div class="app">
@@ -152,6 +152,11 @@
         <summary class="settings-summary">⚙️ 情報の取得元</summary>
         <p class="note">本の情報は <strong>openBD</strong>（版元ドットコムのデータ）、<strong>国立国会図書館</strong>、<strong>Google Books</strong> から自動で集めています（設定不要）。</p>
         <hr class="divider">
+        <h3 class="sub-h">読書記録：進め方のページ</h3>
+        <p class="note">「Claudeに渡す文面をコピー」に入れるリンク（進め方を書いたページのURL）。空のときはリンクなしの文面になります。この端末の中にだけ保存されます。</p>
+        <input type="url" id="reading-doc-url" class="setting-input" inputmode="url" placeholder="https://…" autocomplete="off">
+        <p id="reading-doc-status" class="status-text"></p>
+        <hr class="divider">
         <h3 class="sub-h">著者名の点検</h3>
         <p class="note">図書館式（例：筒井,康隆,1934-）などの表記は、アプリを開くたびに自動でそろえています。</p>
         <div id="author-check"></div>
@@ -267,7 +272,7 @@
 <div id="toast" class="toast" hidden></div>
 
 <script src="vendor/zxing-library-0.21.3.min.js"></script>
-<script src="xlsx-writer.js?v=20261212a"></script>
-<script src="script.js?v=20261212a"></script>
+<script src="xlsx-writer.js?v=20261212b"></script>
+<script src="script.js?v=20261212b"></script>
 </body>
 </html>

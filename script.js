@@ -2,7 +2,7 @@
   "use strict";
 
   // 更新のたびに変える。index.html の「?v=」と同じ値にする（画面下に表示して、最新版か確かめられるようにする）
-  const APP_VERSION = "20261212a";
+  const APP_VERSION = "20261212b";
 
   const CATALOG_KEY = "book-catalog";
   const SAME_ISBN_COOLDOWN_MS = 4000;
@@ -2264,7 +2264,33 @@
 
   // ---------- 読書記録（Claude との読書アウトプット） ----------
 
-  const READING_DOC_URL = "https://claude.ai/artifact/Q3sXGBJBPtsjGAWZpUYF76";
+  // 進め方のページのURLは利用者が設定画面で入れる（この端末の localStorage にだけ保存。コードには書かない）
+  const READING_DOC_URL_KEY = "reading-doc-url";
+
+  function getReadingDocUrl() {
+    try {
+      return (localStorage.getItem(READING_DOC_URL_KEY) || "").trim();
+    } catch {
+      return "";
+    }
+  }
+
+  const readingDocInput = $("reading-doc-url");
+  readingDocInput.value = getReadingDocUrl();
+  readingDocInput.addEventListener("change", () => {
+    const v = readingDocInput.value.trim();
+    if (v && !/^https?:\/\//i.test(v)) {
+      $("reading-doc-status").textContent = "https:// で始まるURLを入れてください";
+      return;
+    }
+    try {
+      if (v) localStorage.setItem(READING_DOC_URL_KEY, v);
+      else localStorage.removeItem(READING_DOC_URL_KEY);
+      $("reading-doc-status").textContent = v ? "保存しました" : "消しました（文面にリンクを入れません）";
+    } catch {
+      $("reading-doc-status").textContent = "保存できませんでした";
+    }
+  });
   const REVIEW_AFTER_DAYS = 7;
   const VIEW_KEYS = [
     ["compare", "比較"],
@@ -2412,8 +2438,9 @@
     const title = $("edit-title").value.trim() || "（書名不明）";
     const author = $("edit-author").value.trim();
     const publisher = $("edit-publisher").value.trim();
+    const url = getReadingDocUrl();
     return [
-      "読書アウトプット記録（進め方）: " + READING_DOC_URL,
+      ...(url ? ["進め方: " + url] : []),
       "この進め方で、次は『" + title + "』" + (author ? "（" + author + "）" : "") + "という本。",
       "",
       "書名：" + title,

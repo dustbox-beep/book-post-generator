@@ -1086,3 +1086,13 @@ main {
 .review-filter[hidden] {
   display: none;
 }
+
+.setting-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  font-size: 1rem;
+  font-family: inherit;
+}
