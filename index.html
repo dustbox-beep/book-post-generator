@@ -7,7 +7,7 @@
 <title>Bookworm</title>
 <meta name="apple-mobile-web-app-title" content="Bookworm">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
-<link rel="stylesheet" href="style.css?v=20261212b">
+<link rel="stylesheet" href="style.css?v=20261216a">
 </head>
 <body>
 <div class="app">
@@ -127,26 +127,6 @@
       </details>
     </section>
 
-    <section class="card" id="cover-section">
-      <details>
-        <summary class="settings-summary">🖼️ 表紙の取り込み・バックアップ</summary>
-        <p class="note">撮影した表紙の写真をまとめて本に結び付けます。ファイル名の先頭を<strong>ISBN（13桁・ハイフンなし）</strong>にしてください。<br>例：<code>9784003123456.jpg</code>、<code>9784003123456_著者-書名.jpg</code>（雑誌は登録した13桁の番号）</p>
-        <label class="cover-overwrite"><input type="checkbox" id="cover-overwrite"> 表紙がすでにある本も上書きする</label>
-        <div class="btn-grid">
-          <label class="btn btn-secondary file-btn">🖼️ 表紙の写真をまとめて取り込む
-            <input type="file" id="cover-bulk-input" accept="image/*,.zip,application/zip" multiple hidden>
-          </label>
-          <button type="button" id="cover-export-btn" class="btn btn-secondary">🗂️ 表紙のバックアップを保存<br><small>（表紙バックアップ.zip）</small></button>
-          <label class="btn btn-secondary file-btn">📂 表紙のバックアップから復元
-            <input type="file" id="cover-restore-input" accept=".zip,application/zip" hidden>
-          </label>
-        </div>
-        <p id="cover-status" class="status-text"></p>
-        <div id="cover-result" class="cover-result"></div>
-        <p class="note">表紙はこの端末の中（蔵書バックアップ.jsonとは別の場所）に保存されます。表紙を戻せるのは「表紙バックアップ.zip」だけなので、ときどき保存してください。</p>
-      </details>
-    </section>
-
     <section class="card" id="settings-section">
       <details>
         <summary class="settings-summary">⚙️ 情報の取得元</summary>
@@ -176,18 +156,6 @@
 <dialog id="edit-dialog" class="edit-dialog">
   <form id="edit-form" method="dialog">
     <h2 tabindex="-1" autofocus class="dialog-title">本の情報を編集</h2>
-    <div class="edit-cover">
-      <div id="edit-cover-img" class="cover-box cover-large"></div>
-      <div class="edit-cover-btns">
-        <label class="btn btn-secondary btn-small file-btn">📷 表紙を撮影
-          <input type="file" id="cover-camera-input" accept="image/*" capture="environment" hidden>
-        </label>
-        <label class="btn btn-secondary btn-small file-btn">🖼️ 写真を選ぶ
-          <input type="file" id="cover-file-input" accept="image/*" hidden>
-        </label>
-        <button type="button" id="cover-delete-btn" class="btn btn-danger btn-small" hidden>表紙を削除</button>
-      </div>
-    </div>
     <label>タイトル<input type="text" id="edit-title" required></label>
     <label>著者<input type="text" id="edit-author"></label>
     <label>出版社<input type="text" id="edit-publisher"></label>
@@ -272,7 +240,7 @@
 <div id="toast" class="toast" hidden></div>
 
 <script src="vendor/zxing-library-0.21.3.min.js"></script>
-<script src="xlsx-writer.js?v=20261212b"></script>
-<script src="script.js?v=20261212b"></script>
+<script src="xlsx-writer.js?v=20261216a"></script>
+<script src="script.js?v=20261216a"></script>
 </body>
 </html>

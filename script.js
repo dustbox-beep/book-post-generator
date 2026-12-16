@@ -2,7 +2,7 @@
   "use strict";
 
   // 更新のたびに変える。index.html の「?v=」と同じ値にする（画面下に表示して、最新版か確かめられるようにする）
-  const APP_VERSION = "20261212b";
+  const APP_VERSION = "20261216a";
 
   const CATALOG_KEY = "book-catalog";
   const SAME_ISBN_COOLDOWN_MS = 4000;
@@ -1379,8 +1379,6 @@
     const frag = document.createDocumentFragment();
     filtered.forEach((b) => {
       const li = document.createElement("li");
-      li.appendChild(coverThumb(b.isbn));
-
       const body = document.createElement("div");
       body.className = "c-body";
       const title = document.createElement("div");
@@ -1478,7 +1476,6 @@
     $("edit-meta").textContent =
       (b.kind === "magazine" ? "雑誌コード " : "ISBN ") + b.isbn + "　登録日 " + new Date(b.addedAt).toLocaleDateString("ja-JP");
     renderEditDetails(b);
-    renderEditCover(isbn);
     fillReadingForm(b.reading);
 
     editDialog.showModal();
@@ -1626,7 +1623,6 @@
     const b = findInCatalog(editingIsbn);
     if (!b || !confirm("「" + b.title + "」を目録から削除しますか？")) return;
     saveCatalog(loadCatalog().filter((x) => x.isbn !== editingIsbn));
-    deleteCover(editingIsbn).catch((err) => console.error(err));
     editDialog.close();
     renderCatalog();
     toast("削除しました");
@@ -1839,428 +1835,9 @@
     }
   });
 
-  // ---------- 表紙（IndexedDB に保存。目録の localStorage には入れない） ----------
-  // DB「bookworm」: covers = 表紙（長辺600px）、thumbs = 一覧用の小さい画像。どちらもキーは目録の isbn。
-  // iPhone の Safari で Blob をそのまま保存すると失敗することがあるので、{ type, data: ArrayBuffer } で入れる。
-
-  const COVER_DB = "bookworm";
-  const COVER_MAX = 600;
-  const COVER_QUALITY = 0.8;
-  const THUMB_MAX = 160;
-  const THUMB_QUALITY = 0.7;
-  const COVER_BACKUP_FILENAME = "表紙バックアップ.zip";
-  const thumbUrls = new Map(); // isbn → サムネイルの URL（表紙がある本だけ）
-  let coverDbPromise = null;
-  let editCoverUrl = null;
-
-  function openCoverDb() {
-    if (!coverDbPromise) {
-      coverDbPromise = new Promise((resolve, reject) => {
-        if (!window.indexedDB) {
-          reject(new Error("IndexedDB is not available"));
-          return;
-        }
-        const req = indexedDB.open(COVER_DB, 1);
-        req.onupgradeneeded = () => {
-          const db = req.result;
-          if (!db.objectStoreNames.contains("covers")) db.createObjectStore("covers");
-          if (!db.objectStoreNames.contains("thumbs")) db.createObjectStore("thumbs");
-        };
-        req.onsuccess = () => {
-          const db = req.result;
-          // 別のタブなどが DB を作り直そうとしたら、こちらは閉じて道をあける（次に使うとき開き直す）
-          db.onversionchange = () => {
-            db.close();
-            coverDbPromise = null;
-          };
-          resolve(db);
-        };
-        req.onerror = () => reject(req.error);
-      });
-      coverDbPromise.catch(() => (coverDbPromise = null)); // 失敗したら次に使うとき開き直す
-    }
-    return coverDbPromise;
-  }
-
-  function idbRequest(req) {
-    return new Promise((resolve, reject) => {
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
-    });
-  }
-
-  function idbDone(tx) {
-    return new Promise((resolve, reject) => {
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error || new Error("transaction aborted"));
-    });
-  }
-
-  async function blobToStored(blob) {
-    return { type: blob.type || "image/jpeg", data: await blob.arrayBuffer() };
-  }
-
-  function storedToBlob(v) {
-    if (!v) return null;
-    if (v instanceof Blob) return v;
-    return new Blob([v.data], { type: v.type || "image/jpeg" });
-  }
-
-  function setThumbUrl(isbn, blob) {
-    const old = thumbUrls.get(isbn);
-    if (old) URL.revokeObjectURL(old);
-    if (blob) thumbUrls.set(isbn, URL.createObjectURL(blob));
-    else thumbUrls.delete(isbn);
-  }
-
-  async function loadThumbs() {
-    try {
-      const db = await openCoverDb();
-      const store = db.transaction("thumbs").objectStore("thumbs");
-      const [keys, values] = await Promise.all([idbRequest(store.getAllKeys()), idbRequest(store.getAll())]);
-      keys.forEach((k, i) => setThumbUrl(k, storedToBlob(values[i])));
-      return keys.length;
-    } catch (err) {
-      console.error(err);
-      return 0;
-    }
-  }
-  const thumbsReady = loadThumbs();
-
-  function hasCover(isbn) {
-    return thumbUrls.has(isbn);
-  }
-
-  async function getCoverBlob(isbn) {
-    const db = await openCoverDb();
-    return storedToBlob(await idbRequest(db.transaction("covers").objectStore("covers").get(isbn)));
-  }
-
-  async function putCover(isbn, full, thumb) {
-    const [f, t] = await Promise.all([blobToStored(full), blobToStored(thumb)]);
-    const db = await openCoverDb();
-    const tx = db.transaction(["covers", "thumbs"], "readwrite");
-    tx.objectStore("covers").put(f, isbn);
-    tx.objectStore("thumbs").put(t, isbn);
-    await idbDone(tx);
-    setThumbUrl(isbn, thumb);
-  }
-
-  async function deleteCover(isbn) {
-    if (!hasCover(isbn)) return;
-    const db = await openCoverDb();
-    const tx = db.transaction(["covers", "thumbs"], "readwrite");
-    tx.objectStore("covers").delete(isbn);
-    tx.objectStore("thumbs").delete(isbn);
-    await idbDone(tx);
-    setThumbUrl(isbn, null);
-  }
-
-  // 画像を長辺 max px の JPEG にする（白地に描くので透明な画像でも黒くならない）
-  async function toJpeg(img, max, quality) {
-    const w = img.naturalWidth;
-    const h = img.naturalHeight;
-    const scale = Math.min(1, max / Math.max(w, h));
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(w * scale));
-    canvas.height = Math.max(1, Math.round(h * scale));
-    const ctx = canvas.getContext("2d");
-    ctx.fillStyle = "#fff";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
-    canvas.width = canvas.height = 0; // iPhone でメモリを早く手放す
-    if (!blob) throw new Error("toBlob failed");
-    return blob;
-  }
-
-  // 写真を縮小して表紙として保存する。すでに小さい JPEG（表紙バックアップなど）はそのまま使う
-  async function saveCoverImage(isbn, blob) {
-    const img = await loadImage(blob);
-    try {
-      if (!img.naturalWidth) throw new Error("not an image");
-      const small = Math.max(img.naturalWidth, img.naturalHeight) <= COVER_MAX;
-      const full = small && blob.type === "image/jpeg" ? blob : await toJpeg(img, COVER_MAX, COVER_QUALITY);
-      const thumb = await toJpeg(img, THUMB_MAX, THUMB_QUALITY);
-      await putCover(isbn, full, thumb);
-    } finally {
-      URL.revokeObjectURL(img.src);
-    }
-  }
-
-  // 一覧のサムネイル（表紙がなければ控えめな枠）
-  function coverThumb(isbn) {
-    const box = document.createElement("div");
-    box.className = "cover-box cover-thumb";
-    const url = thumbUrls.get(isbn);
-    if (url) {
-      const img = document.createElement("img");
-      img.src = url;
-      img.alt = "";
-      img.loading = "lazy";
-      box.appendChild(img);
-    } else {
-      box.classList.add("is-empty");
-    }
-    return box;
-  }
-
-  // ---- 編集画面の表紙 ----
-
-  function clearEditCoverUrl() {
-    if (editCoverUrl) URL.revokeObjectURL(editCoverUrl);
-    editCoverUrl = null;
-  }
-
-  async function renderEditCover(isbn) {
-    const box = $("edit-cover-img");
-    box.innerHTML = "";
-    box.classList.add("is-empty");
-    box.textContent = "表紙なし";
-    $("cover-delete-btn").hidden = true;
-    clearEditCoverUrl();
-    if (!hasCover(isbn)) return;
-    try {
-      const blob = await getCoverBlob(isbn);
-      if (!blob || editingIsbn !== isbn) return;
-      clearEditCoverUrl();
-      editCoverUrl = URL.createObjectURL(blob);
-      const img = document.createElement("img");
-      img.src = editCoverUrl;
-      img.alt = "表紙";
-      box.textContent = "";
-      box.classList.remove("is-empty");
-      box.appendChild(img);
-      $("cover-delete-btn").hidden = false;
-    } catch (err) {
-      console.error(err);
-    }
-  }
-
-  async function onCoverPicked(e) {
-    const file = e.target.files && e.target.files[0];
-    e.target.value = "";
-    if (!file || !editingIsbn) return;
-    const isbn = editingIsbn;
-    const box = $("edit-cover-img");
-    box.textContent = "保存しています…";
-    try {
-      await saveCoverImage(isbn, file);
-      toast("表紙を保存しました", "ok");
-      renderCatalog();
-    } catch (err) {
-      console.error(err);
-      toast("表紙を保存できませんでした", "warn");
-    }
-    if (editingIsbn === isbn) renderEditCover(isbn);
-  }
-
-  $("cover-camera-input").addEventListener("change", onCoverPicked);
-  $("cover-file-input").addEventListener("change", onCoverPicked);
-  $("cover-delete-btn").addEventListener("click", async () => {
-    const isbn = editingIsbn;
-    if (!isbn || !confirm("この本の表紙を削除しますか？")) return;
-    try {
-      await deleteCover(isbn);
-      toast("表紙を削除しました");
-      renderCatalog();
-    } catch (err) {
-      console.error(err);
-      toast("表紙を削除できませんでした", "warn");
-    }
-    renderEditCover(isbn);
-  });
   editDialog.addEventListener("close", () => {
-    clearEditCoverUrl();
-    $("edit-cover-img").innerHTML = "";
     $("reading-paste").hidden = true;
   });
-
-  // ---- まとめて取り込む ----
-
-  // ファイル名の先頭13桁を ISBN（雑誌は登録した番号）とみなす。例: 9784003123456_著者-書名.jpg
-  function isbnFromFileName(name) {
-    const base = String(name).split("/").pop();
-    const m = base.match(/^(\d{13})(?!\d)/);
-    return m ? m[1] : null;
-  }
-
-  // ZIP の中のファイルを取り出す（無圧縮と、対応端末では通常の圧縮も読める）
-  async function unzipFiles(file) {
-    const buf = new Uint8Array(await file.arrayBuffer());
-    const dv = new DataView(buf.buffer);
-    let eocd = -1;
-    for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
-      if (dv.getUint32(i, true) === 0x06054b50) {
-        eocd = i;
-        break;
-      }
-    }
-    if (eocd < 0) throw new Error("not a zip file");
-    const count = dv.getUint16(eocd + 10, true);
-    let p = dv.getUint32(eocd + 16, true);
-    const dec = new TextDecoder();
-    const out = [];
-    for (let n = 0; n < count && dv.getUint32(p, true) === 0x02014b50; n++) {
-      const method = dv.getUint16(p + 10, true);
-      const size = dv.getUint32(p + 20, true);
-      const nameLen = dv.getUint16(p + 28, true);
-      const extraLen = dv.getUint16(p + 30, true);
-      const commentLen = dv.getUint16(p + 32, true);
-      const offset = dv.getUint32(p + 42, true);
-      const name = dec.decode(buf.subarray(p + 46, p + 46 + nameLen));
-      p += 46 + nameLen + extraLen + commentLen;
-      const base = name.split("/").pop();
-      if (!base || name.startsWith("__MACOSX/") || base.startsWith(".")) continue;
-      const start = offset + 30 + dv.getUint16(offset + 26, true) + dv.getUint16(offset + 28, true);
-      const data = buf.slice(start, start + size);
-      let blob = null;
-      if (method === 0) {
-        blob = new Blob([data], { type: "image/jpeg" });
-      } else if (method === 8 && typeof DecompressionStream !== "undefined") {
-        const raw = await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).blob();
-        blob = new Blob([raw], { type: "image/jpeg" });
-      }
-      out.push({ name: base, blob });
-    }
-    return out;
-  }
-
-  async function importCoverFiles(fileList) {
-    const status = $("cover-status");
-    const resultEl = $("cover-result");
-    resultEl.innerHTML = "";
-    const overwrite = $("cover-overwrite").checked;
-    await thumbsReady;
-    const entries = [];
-    for (const f of fileList) {
-      if (/\.zip$/i.test(f.name) || f.type === "application/zip") {
-        status.textContent = "ZIPを開いています…";
-        try {
-          entries.push(...(await unzipFiles(f)));
-        } catch (err) {
-          console.error(err);
-          entries.push({ name: f.name, blob: null });
-        }
-      } else {
-        entries.push({ name: f.name, blob: f });
-      }
-    }
-    const catalog = new Set(loadCatalog().map((b) => b.isbn));
-    const res = { saved: [], skipped: [], notInCatalog: [], noIsbn: [], failed: [] };
-    for (let i = 0; i < entries.length; i++) {
-      const { name, blob } = entries[i];
-      status.textContent = "表紙を取り込んでいます… " + i + " / " + entries.length + "枚";
-      const isbn = isbnFromFileName(name);
-      if (!isbn) res.noIsbn.push(name);
-      else if (!catalog.has(isbn)) res.notInCatalog.push(name);
-      else if (!overwrite && hasCover(isbn)) res.skipped.push(name);
-      else if (!blob) res.failed.push(name);
-      else {
-        try {
-          await saveCoverImage(isbn, blob);
-          res.saved.push(name);
-        } catch (err) {
-          console.error(err);
-          res.failed.push(name);
-        }
-      }
-      if (i % 10 === 9) renderCatalog();
-      await new Promise((r) => setTimeout(r, 0)); // 画面が固まらないよう少し休む
-    }
-    status.textContent = entries.length + "枚中 " + res.saved.length + "枚を取り込みました";
-    renderCoverResult(resultEl, res);
-    renderCatalog();
-  }
-
-  function renderCoverResult(el, res) {
-    const groups = [
-      ["取り込んだ", res.saved, true],
-      ["表紙がすでにあるので取り込まなかった（上書きするには上のチェックを入れて、もう一度選ぶ）", res.skipped],
-      ["目録にないISBN", res.notInCatalog],
-      ["ファイル名の先頭にISBN（13桁）がない", res.noIsbn],
-      ["画像を読み込めなかった", res.failed],
-    ];
-    groups.forEach(([label, names, closed]) => {
-      if (!names.length) return;
-      const d = document.createElement("details");
-      if (!closed) d.open = names.length <= 20;
-      const s = document.createElement("summary");
-      s.textContent = label + "：" + names.length + "件";
-      const ul = document.createElement("ul");
-      names.forEach((n) => {
-        const li = document.createElement("li");
-        li.textContent = n;
-        ul.appendChild(li);
-      });
-      d.append(s, ul);
-      el.appendChild(d);
-    });
-  }
-
-  $("cover-bulk-input").addEventListener("change", (e) => {
-    const files = [...(e.target.files || [])];
-    e.target.value = "";
-    if (files.length) importCoverFiles(files);
-  });
-  $("cover-restore-input").addEventListener("change", (e) => {
-    const files = [...(e.target.files || [])];
-    e.target.value = "";
-    if (files.length) importCoverFiles(files);
-  });
-
-  // ---- 表紙のバックアップ（ISBN.jpg を集めた ZIP。PC で開けばそのまま一括取り込みにも使える） ----
-
-  async function exportCovers() {
-    const status = $("cover-status");
-    $("cover-result").innerHTML = "";
-    if (!window.XlsxWriter || !XlsxWriter.zip) {
-      status.textContent = "書き出しの部品を読み込めませんでした。ページを再読み込みしてください";
-      return;
-    }
-    let keys;
-    let values;
-    try {
-      const db = await openCoverDb();
-      const store = db.transaction("covers").objectStore("covers");
-      [keys, values] = await Promise.all([idbRequest(store.getAllKeys()), idbRequest(store.getAll())]);
-    } catch (err) {
-      console.error(err);
-      status.textContent = "表紙を読み出せませんでした";
-      return;
-    }
-    if (!keys.length) {
-      status.textContent = "保存する表紙がありません";
-      return;
-    }
-    status.textContent = "表紙バックアップを作っています…";
-    const entries = [];
-    for (let i = 0; i < keys.length; i++) {
-      const blob = storedToBlob(values[i]);
-      entries.push({ name: keys[i] + ".jpg", data: new Uint8Array(await blob.arrayBuffer()) });
-    }
-    const zipBlob = new Blob([XlsxWriter.zip(entries)], { type: "application/zip" });
-    const file = new File([zipBlob], COVER_BACKUP_FILENAME, { type: "application/zip" });
-    const done = () => (status.textContent = keys.length + "冊分の表紙を書き出しました");
-    if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      try {
-        await navigator.share({ files: [file], title: "表紙バックアップ" });
-        done();
-        return;
-      } catch (err) {
-        if (err && err.name === "AbortError") {
-          status.textContent = "書き出しをキャンセルしました";
-          return;
-        }
-        console.error(err);
-      }
-    }
-    download(COVER_BACKUP_FILENAME, zipBlob, "application/zip");
-    done();
-  }
-
-  $("cover-export-btn").addEventListener("click", exportCovers);
 
   // ---------- 読書記録（Claude との読書アウトプット） ----------
 
@@ -2800,7 +2377,7 @@
   })();
 
   // 廃止した項目（判型・シリーズ・置き場所・以前の版の表紙URL）を目録から取り除く。
-  // いまの表紙は目録（localStorage）ではなく IndexedDB に入れているので、ここで消しても影響しない
+  // 表紙の機能は廃止した。以前の版で IndexedDB（DB「bookworm」）に入れた表紙の画像は、利用者の了承なしには消さない
   (function dropRemovedFields() {
     const list = loadCatalog();
     const removed = ["form", "series", "location", "cover"];
@@ -2835,6 +2412,4 @@
   renderCatalog();
   renderBackupReminder();
   requestPersistentStorage();
-  // 表紙のサムネイルは読み込めたら一覧を描き直す（起動を待たせない）
-  thumbsReady.then((n) => n && renderCatalog());
 })();

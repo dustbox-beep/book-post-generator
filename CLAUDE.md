@@ -8,7 +8,7 @@
 - 書誌情報は openBD → 国立国会図書館(NDL) → Google Books の順で取得する。
 - バーコード読み取りは同梱の `vendor/zxing-library-0.21.3.min.js` を使う(外部CDNから読み込まない)。
 - 利用者は日本語話者。画面の文言は日本語で書く。
-- 表紙は localStorage ではなく IndexedDB（DB `bookworm`、store `covers`=長辺600px / `thumbs`=一覧用、キーは目録の isbn、値は `{type, data: ArrayBuffer}`）。バックアップは `表紙バックアップ.zip`（中身は `<ISBN>.jpg`）。一括取り込みはファイル名の先頭13桁で本に結び付ける。
+- 表紙の機能（撮影・取り込み・表紙バックアップ.zip・一覧の表紙）は廃止した（2026-12-16、利用者の判断）。以前の版で IndexedDB（DB `bookworm`、store `covers`/`thumbs`）に入れた画像が端末に残っている場合がある。消す処理は利用者の了承なしに入れない。
 - 読書記録は本ごとの `reading` 項目（書いた本だけに付く）。進め方のページのURLは設定欄で利用者が入れ、localStorage の `reading-doc-url` に保存する。
 - ヘッドレスのChromiumでは日本語のファイル名・パスが化ける（ダウンロード名が「download」になる等）。動作確認ではファイルを中身（buffer）で渡し、アプリの不具合と取り違えない。
 
